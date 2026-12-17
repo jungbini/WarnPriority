@@ -6,12 +6,22 @@
 #      or push a matching tag:  git tag v<version> && git push origin v<version>
 # The release is named after package.json's version (tag v<version>); its notes
 # are that version's CHANGELOG section. An existing release is never overwritten.
+#
+# "Run workflow" has a "no_comments" option. When on, the compiled JavaScript and
+# the Python script are stripped of comments and docstrings, and the build is
+# published as a prerelease under the tag <version>-nocomments (next to the
+# normal v<version> release). Same code and behaviour, without the comments.
 name: Release
 
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      no_comments:
+        description: 'Strip comments and publish as <version>-nocomments (prerelease)'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -33,50 +43,91 @@ jobs:
       - name: Test
         run: npm test
 
+      - name: Mode
+        id: mode
+        run: |
+          if [ "${{ github.event.inputs.no_comments }}" = "true" ]; then
+            echo "nc=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "nc=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Determine version
         id: version
         run: |
           version=$(node -p "require('./package.json').version")
-          tag="v$version"
-          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $version"
-            exit 1
+          if [ "${{ steps.mode.outputs.nc }}" = "true" ]; then
+            tag="$version-nocomments"
+            vsix="warnpriority-$version-nocomments.vsix"
+            title="WarnPriority $version (no comments)"
+          else
+            tag="v$version"
+            vsix="warnpriority-$version.vsix"
+            title="WarnPriority v$version"
+            if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $version"
+              exit 1
+            fi
           fi
           if gh release view "$tag" > /dev/null 2>&1; then
             echo "::error::Release $tag already exists. Bump the version in package.json first."
             exit 1
           fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          { echo "version=$version"; echo "tag=$tag"; echo "vsix=$vsix"; echo "title=$title"; } >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
 
+      - name: Strip comments
+        if: steps.mode.outputs.nc == 'true'
+        run: |
+          # Don't let vsce's prepublish rebuild the JS with comments; build it ourselves without.
+          sed -i 's#"vscode:prepublish": "npm run compile"#"vscode:prepublish": "echo skip-prepublish"#' package.json
+          npx tsc -p tsconfig.release.json
+          python3 scripts/strip_py_comments.py resources/topics/topic_model.py > topic_model.stripped.py
+          mv topic_model.stripped.py resources/topics/topic_model.py
+
       - name: Package .vsix
-        run: npx --yes @vscode/vsce@4.1.0 package --skip-license -o "warnpriority-${{ steps.version.outputs.version }}.vsix"
+        run: npx --yes @vscode/vsce@4.1.0 package --skip-license -o "${{ steps.version.outputs.vsix }}"
 
       - name: Write release notes
         run: |
           version="${{ steps.version.outputs.version }}"
-          # The "## <version>" section of CHANGELOG.md
-          awk -v v="$version" '$0 == "## " v {found=1; next} /^## / {found=0} found' CHANGELOG.md > notes.md
-          cat >> notes.md <<EOF
-
-          ## 설치
-
-          1. 아래 Assets에서 \`warnpriority-$version.vsix\`를 내려받습니다.
-          2. VS Code 확장(Extensions) 보기 → 오른쪽 위 \`···\` → **VSIX에서 설치(Install from VSIX...)** 에서 파일을 선택합니다.
-             (터미널: \`code --install-extension warnpriority-$version.vsix\`)
-
-          Git이 설치되어 있어야 합니다. 사용법은 [README](https://github.com/${{ github.repository }}/blob/${{ steps.version.outputs.tag }}/README.md)를 참고하세요.
-          EOF
+          vsix="${{ steps.version.outputs.vsix }}"
+          repo="${{ github.repository }}"
+          if [ "${{ steps.mode.outputs.nc }}" = "true" ]; then
+            {
+              echo "[\`v$version\`](https://github.com/$repo/releases/tag/v$version) 와 동일한 기능의 빌드이며, 리버스 엔지니어링을 해도 코드 주석이 보이지 않도록 **컴파일된 JavaScript와 Python에서 코드 주석·독스트링을 모두 제거**한 버전입니다."
+              echo ""
+              echo "- 변경 사항은 \`v$version\` 릴리스 노트와 동일하며, 동작도 같습니다(내부 버전 \`$version\`)."
+              echo ""
+              echo "## 설치"
+              echo ""
+              echo "1. 아래 Assets에서 \`$vsix\` 를 내려받습니다."
+              echo "2. VS Code 확장(Extensions) → 오른쪽 위 \`···\` → **VSIX에서 설치(Install from VSIX...)**."
+              echo "   (터미널: \`code --install-extension $vsix\`)"
+            } > notes.md
+          else
+            awk -v v="$version" '$0 == "## " v {found=1; next} /^## / {found=0} found' CHANGELOG.md > notes.md
+            {
+              echo ""
+              echo "## 설치"
+              echo ""
+              echo "1. 아래 Assets에서 \`$vsix\` 를 내려받습니다."
+              echo "2. VS Code 확장(Extensions) 보기 → 오른쪽 위 \`···\` → **VSIX에서 설치(Install from VSIX...)** 에서 파일을 선택합니다."
+              echo "   (터미널: \`code --install-extension $vsix\`)"
+              echo ""
+              echo "Git이 설치되어 있어야 합니다. 사용법은 [README](https://github.com/$repo/blob/${{ steps.version.outputs.tag }}/README.md)를 참고하세요."
+            } >> notes.md
+          fi
           cat notes.md
 
       - name: Create release
         run: >
           gh release create "${{ steps.version.outputs.tag }}"
-          "warnpriority-${{ steps.version.outputs.version }}.vsix"
+          "${{ steps.version.outputs.vsix }}"
           --target "$GITHUB_SHA"
-          --title "WarnPriority ${{ steps.version.outputs.tag }}"
+          --title "${{ steps.version.outputs.title }}"
+          ${{ steps.mode.outputs.nc == 'true' && '--prerelease' || '' }}
           --notes-file notes.md
         env:
           GH_TOKEN: ${{ github.token }}
