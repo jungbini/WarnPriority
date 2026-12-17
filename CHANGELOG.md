@@ -1,7 +1,11 @@
 # Changelog
 
-## 0.17.0
+## 0.18.0
 
+- 토픽별 warning 우선순위(TOP)에 **최소 파일 수** 추가(새 설정 `warnPriority.prioritize.minFiles`, 기본값 `3`, CLI `--min-files N`):
+  한 토픽에서 규칙이 나온 파일(그 토픽 비율이 0보다 큰 파일)이 3개 미만이면 그 토픽의 목록에서 뺌.
+  파일 한두 개의 결과가 그대로 가중치가 되어 1위를 차지하던 경우를 막음. 가중치는 그대로이고 순위만 당겨지며, 뺀 건수는 완료 알림·로그·CLI 출력에 표시.
+  `1`이면 이전처럼 모든 규칙을 넣음
 - 변경 코드 수집이 **기본으로 Java 파일(`.java`)만** 수집(`warnPriority.fileExtensions` 기본값 `["java"]`, CLI `--ext` 기본값 `java`).
   PMD로 분석할 수 없는 다른 언어(Kotlin, Python, JavaScript/TypeScript, C/C++ 등)의 파일은 수집하지 않음.
   설정을 비워 두어도 Java만 수집하고, 다른 확장자는 설정에 직접 넣었을 때만 수집

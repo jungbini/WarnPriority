@@ -5,6 +5,7 @@ import * as path from 'path';
 import { test } from 'node:test';
 import { formatRuleTable } from '../core/ruleTable';
 import {
+  DEFAULT_MIN_FILES,
   formatPriorityTable,
   MissingInputError,
   parseCsv,
@@ -45,7 +46,7 @@ const exampleRules = [
 ];
 
 test('TOP weights: W_c[k] = sum over files of the normalized topic share times the removal rate (example of the paper)', () => {
-  const r = prioritize(example, exampleRules, (sha, file) => `${sha}/before/${file}`);
+  const r = prioritize(example, exampleRules, (sha, file) => `${sha}/before/${file}`, { minFiles: 1 });
   const weight = (topic: string, rule: string) => r.rows.find((x) => x.topic === topic && x.rule === rule)!.weight;
   // The values of the paper, which rounds the normalized shares to two decimals first (e.g. 0.33 x 12/13 = 0.30, exactly 0.31).
   const paper: [string, string, number][] = [
@@ -72,7 +73,46 @@ test('TOP weights: W_c[k] = sum over files of the normalized topic share times t
   for (const x of r.rows) {
     assert.equal(x.weight.toFixed(10), x.removalLikelihoodWeight.toFixed(10));
   }
-  assert.deepEqual([r.files, r.ruleRows, r.ruleRowsWithoutTopics], [4, 6, 0]);
+  assert.deepEqual([r.files, r.ruleRows, r.ruleRowsWithoutTopics, r.minFiles, r.leftOutForFewFiles], [4, 6, 0, 1, 0]);
+});
+
+test('a rule found in fewer than minFiles files of a topic (default 3) is left out of that topic; the ranks close up', () => {
+  assert.equal(DEFAULT_MIN_FILES, 3);
+  const name = (sha: string, file: string) => `${sha}/before/${file}`;
+  // Files per topic in the example: Category1 3 files in every topic, Category2 2, Category3 1.
+  const byDefault = prioritize(example, exampleRules, name);
+  assert.equal(byDefault.minFiles, 3);
+  assert.deepEqual(
+    byDefault.rows.map((x) => [x.topic, x.rank, x.rule, x.files]),
+    [
+      ['Topic #1', 1, 'Category1', 3],
+      ['Topic #2', 1, 'Category1', 3],
+      ['Topic #3', 1, 'Category1', 3],
+    ],
+  );
+  assert.equal(byDefault.leftOutForFewFiles, 6); // Category2 and Category3 in each of the 3 topics
+  // The weights are not changed by leaving rules out.
+  const all = prioritize(example, exampleRules, name, { minFiles: 1 });
+  assert.equal(byDefault.rows[1].weight, all.rows.find((x) => x.topic === 'Topic #2' && x.rule === 'Category1')!.weight);
+
+  const two = prioritize(example, exampleRules, name, { minFiles: 2 });
+  assert.deepEqual(
+    two.rows.filter((x) => x.topic === 'Topic #2').map((x) => [x.rank, x.rule]),
+    [
+      [1, 'Category2'],
+      [2, 'Category1'],
+    ],
+  );
+  assert.equal(two.leftOutForFewFiles, 3);
+  // A file whose share of the topic is 0 does not count: Util2.java has none of topic 3 here.
+  const noShare: TopicShares = { topics: example.topics, files: new Map([...example.files].map(([f, tc]) => [f, f.endsWith('Util2.java') ? [0.5, 0.5, 0] : tc])) };
+  assert.deepEqual(
+    prioritize(noShare, exampleRules, name).rows.map((x) => x.topic),
+    ['Topic #1', 'Topic #2'],
+  );
+  // 0 or a fraction is read as 1 (keep every rule) or rounded down.
+  assert.equal(prioritize(example, exampleRules, name, { minFiles: 0 }).minFiles, 1);
+  assert.equal(prioritize(example, exampleRules, name, { minFiles: 2.7 }).minFiles, 2);
 });
 
 test('added warnings lower the weight; files without topic shares are left out; a share of 0 adds nothing', () => {
@@ -87,7 +127,9 @@ test('added warnings lower the weight; files without topic shares are left out; 
     ]),
   };
   const worse: RuleRow = { ...row('A.java', 'R', 1, 2), after: 4, added: 3, warningRemovalRate: -1 };
-  const r = prioritize(shares, [worse, row('New.java', 'R', 1, 1), row('ATest.java', 'R', 1, 1)], (sha, file) => `${sha}/before/${file === 'New.java' ? 'Old.java' : file}`);
+  const r = prioritize(shares, [worse, row('New.java', 'R', 1, 1), row('ATest.java', 'R', 1, 1)], (sha, file) => `${sha}/before/${file === 'New.java' ? 'Old.java' : file}`, {
+    minFiles: 1,
+  });
   const t1 = r.rows.find((x) => x.topic === 'Topic #1' && x.rule === 'R')!;
   // Topic 1: A.java 1/1.5, Old.java (renamed to New.java) 0.5/1.5
   assert.equal(t1.weight.toFixed(4), ((1 / 1.5) * -1 + (0.5 / 1.5) * 1).toFixed(4));
@@ -131,7 +173,11 @@ test('prioritizeWarnings reads the files next to a result JSON and writes <resul
     await assert.rejects(prioritizeWarnings(result), (e: unknown) => e instanceof MissingInputError && e.step === 'topics');
     // topics.csv names the renamed file by its path before the commit
     writeFileSync(path.join(dir, 'r.topics.csv'), '\ufeffFile Name,"Topic #1 (x, y)"\r\nabc/before/src/Old.java,100.0%\r\n');
-    const r = await prioritizeWarnings(result);
+    // With the default minimum of 3 files, the rule of a single file is left out.
+    const byDefault = await prioritizeWarnings(result);
+    assert.deepEqual([byDefault.rows.length, byDefault.leftOutForFewFiles], [0, 1]);
+    assert.equal(readFileSync(byDefault.outputFile, 'utf8'), formatPriorityTable([]));
+    const r = await prioritizeWarnings(result, { minFiles: 1 });
     assert.equal(r.outputFile, path.join(dir, 'r.topic-warnings.csv'));
     const csv = readFileSync(r.outputFile, 'utf8');
     assert.ok(csv.startsWith('\ufeff'));

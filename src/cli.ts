@@ -15,9 +15,9 @@
  *        Topic modeling (BERTopic) of the "before" files; writes <result>.topics.csv and <result>.topic-keywords.csv.
  *        The Python needs: pip install -r resources/topics/requirements.txt
  *
- *   node out/cli.js prioritize <result.json>
+ *   node out/cli.js prioritize <result.json> [--min-files 3]
  *        Topic-based warning prioritization from <result>.pmd-rules.csv and <result>.topics.csv;
- *        writes <result>.topic-warnings.csv.
+ *        writes <result>.topic-warnings.csv. A rule found in fewer than --min-files files of a topic is left out of it.
  */
 import * as os from 'os';
 import * as path from 'path';
@@ -27,7 +27,7 @@ import { CancelledError } from './core/git';
 import { PMD_VERSION } from './core/pmdArtifacts';
 import { installPmd, locatePmd } from './core/pmdInstaller';
 import { ALL_RULES } from './core/pmdRunner';
-import { prioritizeWarnings } from './core/prioritize';
+import { DEFAULT_MIN_FILES, prioritizeWarnings } from './core/prioritize';
 import { DEFAULT_TOPIC_EXCLUDED_EXTENSIONS, runTopicModel } from './core/topics';
 import { parseRepositoryInput } from './core/githubUrl';
 import { ProgressEvent } from './core/types';
@@ -58,8 +58,9 @@ function usage(): never {
       '       node out/cli.js topics <result.json> [--python python3] [--model nomic-ai/CodeRankEmbed] [--min-topic-size 10] [--extra-stopwords a,b] [--include-tests] [--exclude-extensions ts,tsx,mts,cts|none]\n' +
       '  Topic modeling (BERTopic) of the before files; the Python needs resources/topics/requirements.txt installed.\n' +
       '\n' +
-      '       node out/cli.js prioritize <result.json>\n' +
-      '  Priority list of PMD rules per topic from the PMD rule table and the topic shares (run pmd and topics first).',
+      '       node out/cli.js prioritize <result.json> [--min-files 3]\n' +
+      '  Priority list of PMD rules per topic from the PMD rule table and the topic shares (run pmd and topics first).\n' +
+      '  A rule found in fewer than --min-files files of a topic (default 3) is left out of that topic.',
   );
   process.exit(2);
 }
@@ -94,10 +95,19 @@ async function main(): Promise<void> {
     if (positional.length < 2) {
       usage();
     }
-    const r = await prioritizeWarnings(path.resolve(positional[1]));
+    let minFiles = DEFAULT_MIN_FILES;
+    if (flags['min-files'] !== undefined) {
+      minFiles = Number(flags['min-files']);
+      if (!Number.isInteger(minFiles) || minFiles < 1) {
+        console.error('--min-files must be a whole number of at least 1');
+        process.exit(2);
+      }
+    }
+    const r = await prioritizeWarnings(path.resolve(positional[1]), { minFiles });
     console.log(
       `Done: ${new Set(r.rows.map((x) => x.topic)).size} topic priority lists from ${r.files} files (${r.ruleRows} rule rows` +
         (r.ruleRowsWithoutTopics > 0 ? `; ${r.ruleRowsWithoutTopics} rule rows without topic modeling result left out` : '') +
+        (r.leftOutForFewFiles > 0 ? `; ${r.leftOutForFewFiles} rules in fewer than ${r.minFiles} files of a topic left out of that topic` : '') +
         ').',
     );
     console.log(r.outputFile);

@@ -2,7 +2,7 @@
   "name": "warnpriority",
   "displayName": "WarnPriority",
   "description": "%extension.description%",
-  "version": "0.17.0",
+  "version": "0.18.0",
   "publisher": "jungbini",
   "repository": {
     "type": "git",
@@ -161,6 +161,12 @@
             "cts"
           ],
           "markdownDescription": "%config.topics.excludeExtensions%"
+        },
+        "warnPriority.prioritize.minFiles": {
+          "type": "integer",
+          "default": 3,
+          "minimum": 1,
+          "markdownDescription": "%config.prioritize.minFiles%"
         }
       }
     },

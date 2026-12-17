@@ -14,6 +14,10 @@
  * A rule that is often removed in files about topic k gets a high weight in
  * topic k's list. Next to the weight, the weight with the removal likelihood
  * Removed / Before instead of the removal rate is given.
+ *
+ * A rule found in fewer than `minFiles` files of a topic (files with a share
+ * of the topic above 0) is left out of that topic's list: its weight would
+ * be the result of one or two files.
  */
 import { promises as fs } from 'fs';
 import { pmdRulesFile } from './analyzeWithPmd';
@@ -173,6 +177,14 @@ export interface TopicWarning {
   added: number;
 }
 
+/** Default of the minimum number of files a rule needs in a topic to get into the topic's list. */
+export const DEFAULT_MIN_FILES = 3;
+
+export interface PrioritizeOptions {
+  /** A rule needs at least this many files in a topic (share above 0) to be ranked there. Default DEFAULT_MIN_FILES. */
+  minFiles?: number;
+}
+
 export interface PrioritizationResult {
   rows: TopicWarning[];
   topics: Topic[];
@@ -181,13 +193,23 @@ export interface PrioritizationResult {
   /** Rule rows used, and those whose file has no topic modeling result (e.g. test files, which topic modeling leaves out). */
   ruleRows: number;
   ruleRowsWithoutTopics: number;
+  /** The minimum number of files used, and the (topic, rule) pairs left out for having fewer files. */
+  minFiles: number;
+  leftOutForFewFiles: number;
 }
 
 /**
  * Builds the priority list of every topic.
  * @param topicFileName the topics.csv name of a rule row's file: "<sha>/before/<path before the commit>"
  */
-export function prioritize(shares: TopicShares, rules: RuleRow[], topicFileName: (sha: string, file: string) => string): PrioritizationResult {
+export function prioritize(
+  shares: TopicShares,
+  rules: RuleRow[],
+  topicFileName: (sha: string, file: string) => string,
+  options: PrioritizeOptions = {},
+): PrioritizationResult {
+  const minFiles = Math.max(1, Math.floor(options.minFiles ?? DEFAULT_MIN_FILES));
+  let leftOutForFewFiles = 0;
   const byFile = new Map<string, { tc: number[]; rows: RuleRow[] }>();
   let ruleRowsWithoutTopics = 0;
   for (const r of rules) {
@@ -231,7 +253,9 @@ export function prioritize(shares: TopicShares, rules: RuleRow[], topicFileName:
         w.added += r.added;
       }
     }
-    const ranked = [...weights.values()].sort(
+    const kept = [...weights.values()].filter((w) => w.files >= minFiles);
+    leftOutForFewFiles += weights.size - kept.length;
+    const ranked = kept.sort(
       (a, b) => b.weight - a.weight || b.removalLikelihoodWeight - a.removalLikelihoodWeight || b.files - a.files || a.rule.localeCompare(b.rule),
     );
     ranked.forEach((w, i) => out.push({ ...w, rank: i + 1 }));
@@ -242,6 +266,8 @@ export function prioritize(shares: TopicShares, rules: RuleRow[], topicFileName:
     files: byFile.size,
     ruleRows: rules.length - ruleRowsWithoutTopics,
     ruleRowsWithoutTopics,
+    minFiles,
+    leftOutForFewFiles,
   };
 }
 
@@ -299,7 +325,7 @@ export class MissingInputError extends Error {
  * Reads <result>.pmd-rules.csv and <result>.topics.csv next to a result JSON
  * and writes <result>.topic-warnings.csv.
  */
-export async function prioritizeWarnings(resultFile: string): Promise<PrioritizationResult & { outputFile: string }> {
+export async function prioritizeWarnings(resultFile: string, options: PrioritizeOptions = {}): Promise<PrioritizationResult & { outputFile: string }> {
   const read = async (file: string, step: 'pmd' | 'topics') => {
     try {
       return await fs.readFile(file, 'utf8');
@@ -319,7 +345,7 @@ export async function prioritizeWarnings(resultFile: string): Promise<Prioritiza
       }
     }
   }
-  const result = prioritize(readTopicShares(topicsCsv), readRuleRows(rulesCsv), (sha, file) => `${sha}/before/${oldPath.get(`${sha}\0${file}`) ?? file}`);
+  const result = prioritize(readTopicShares(topicsCsv), readRuleRows(rulesCsv), (sha, file) => `${sha}/before/${oldPath.get(`${sha}\0${file}`) ?? file}`, options);
   const outputFile = priorityOutputFile(resultFile);
   await fs.writeFile(outputFile, formatPriorityTable(result.rows));
   return { ...result, outputFile };

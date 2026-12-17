@@ -3,7 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { analyzeWithPmd, PmdAnalysisResult } from './core/analyzeWithPmd';
-import { MissingInputError, prioritizeWarnings } from './core/prioritize';
+import { DEFAULT_MIN_FILES, MissingInputError, prioritizeWarnings } from './core/prioritize';
 import { collectCommitChanges, CollectResult, defaultOutputFileName, projectDirName, DEFAULT_FILE_EXTENSIONS } from './core/collector';
 import { CancelledError } from './core/git';
 import { PMD_VERSION } from './core/pmdArtifacts';
@@ -508,8 +508,18 @@ async function runPrioritizeCommand(context: vscode.ExtensionContext, output: vs
   }
   output.appendLine(`[${new Date().toLocaleString()}] WarnPriority v${context.extension.packageJSON.version} | warning prioritization by topic of ${resultFile}`);
   try {
-    const r = await prioritizeWarnings(resultFile);
-    output.appendLine(JSON.stringify({ topics: r.topics.length, files: r.files, ruleRows: r.ruleRows, ruleRowsWithoutTopics: r.ruleRowsWithoutTopics, outputFile: r.outputFile }));
+    const r = await prioritizeWarnings(resultFile, { minFiles: config.get<number>('prioritize.minFiles', DEFAULT_MIN_FILES) });
+    output.appendLine(
+      JSON.stringify({
+        topics: r.topics.length,
+        files: r.files,
+        ruleRows: r.ruleRows,
+        ruleRowsWithoutTopics: r.ruleRowsWithoutTopics,
+        minFiles: r.minFiles,
+        leftOutForFewFiles: r.leftOutForFewFiles,
+        outputFile: r.outputFile,
+      }),
+    );
     if (r.files === 0) {
       vscode.window.showWarningMessage(
         vscode.l10n.t('No file has both a topic modeling result and PMD rule rows. Run both on the same result file (topic modeling leaves out test files).'),
@@ -529,6 +539,9 @@ async function runPrioritizeCommand(context: vscode.ExtensionContext, output: vs
     );
     if (r.ruleRowsWithoutTopics > 0) {
       text += ' ' + vscode.l10n.t('{0} rule rows were left out because their files have no topic modeling result (e.g. test files).', r.ruleRowsWithoutTopics);
+    }
+    if (r.leftOutForFewFiles > 0) {
+      text += ' ' + vscode.l10n.t('{0} rules found in fewer than {1} files of a topic were left out of that topic.', r.leftOutForFewFiles, r.minFiles);
     }
     const reveal = vscode.l10n.t('Reveal in File Explorer');
     if ((await vscode.window.showInformationMessage(text, reveal)) === reveal) {

@@ -388,6 +388,9 @@ W_c[k] = Σ_b ( TC_k(b) × RL_c(b) )
 | `W_c[k]` | 토픽 k에서 규칙 c의 가중치 | 클수록 우선순위가 높음 |
 
 - 파일 b에 규칙 c의 행이 없으면(수정 전 그 규칙 위반이 없었음) 그 파일은 W_c[k]에 더하지 않습니다.
+- **최소 파일 수**: 한 토픽에서 규칙 c가 나온 파일(그 토픽 비율이 0보다 큰 파일)이 **3개 미만**이면, c는 그 토픽의 목록에서 뺍니다.
+  파일 한두 개의 결과가 그대로 가중치가 되어 순위를 흔들기 때문입니다. 뺀 규칙은 가중치 계산에 영향을 주지 않고 순위만 당겨지며, 완료 알림에 뺀 건수가 나옵니다.
+  기준은 `warnPriority.prioritize.minFiles`(CLI `--min-files N`)로 바꿀 수 있고, `1`이면 모든 규칙을 넣습니다.
 - `Unclassified`(미분류) 열은 토픽이 아니므로 목록을 만들지 않습니다.
 - 토픽 모델링은 테스트 파일을 빼므로(`warnPriority.topics.excludeTestFiles`), 테스트 파일의 규칙 행은 계산에 쓰이지 않습니다(완료 알림에 개수 표시).
 
@@ -410,13 +413,13 @@ Topic #16,"date, style, time, format, timestamp",2,MethodArgumentCouldBeFinal,Co
 | `Rule` / `Ruleset` / `Priority` | PMD 규칙 이름 / 카테고리 / PMD 우선순위 |
 | `Weight` | W_c[k] (RL = Warning Removal Rate). 소수점 6자리 |
 | `Weight (Removed/Before)` | RL 대신 원래 TOP 논문의 removal likelihood(사라진 수 / 전체 수 = Removed / Before)로 계산한 값. 참고용 |
-| `Files` | 이 토픽 비율이 0보다 크고 이 규칙의 행이 있는 파일 수 |
+| `Files` | 이 토픽 비율이 0보다 크고 이 규칙의 행이 있는 파일 수(최소 파일 수 이상만 기록) |
 | `Before` / `After` / `Removed` / `Added` | 그 파일들의 규칙별 표 값 합계 |
 
 - **Weight와 Weight (Removed/Before)의 차이**: Warning Removal Rate는 새로 생긴 warning(Added)만큼 깎이고 음수도 될 수 있습니다(늘어난 파일은 가중치를 낮춤).
   Removed / Before는 0~1이고 새로 생긴 warning을 반영하지 않습니다. Added가 0이면 두 값이 같습니다(예: 위의 `AvoidAccessibilityAlteration`).
 - **토픽 사이 비교**: TC를 토픽마다 정규화하므로, 토픽 안의 순위뿐 아니라 토픽끼리 Weight를 비교할 수도 있습니다(TOP 논문의 전체 목록처럼 Weight 순으로 섞어 정렬).
-- **표본 크기**: `Files`가 1~2개인 규칙은 그 파일 몇 개의 결과가 그대로 가중치가 됩니다. 순위를 볼 때 `Files`와 `Before`도 함께 보세요.
+- **표본 크기**: 최소 파일 수(기본 3)를 넘어도 `Files`가 적은 규칙은 그 파일 몇 개의 결과가 가중치를 크게 좌우합니다. 순위를 볼 때 `Files`와 `Before`도 함께 보세요.
 
 ## 설정
 
@@ -438,6 +441,7 @@ Topic #16,"date, style, time, format, timestamp",2,MethodArgumentCouldBeFinal,Co
 | `warnPriority.topics.extraStopwords` | `[]` | 토픽 키워드에서 추가로 뺄 단어 |
 | `warnPriority.topics.excludeTestFiles` | `true` | 테스트 파일은 토픽 모델링에서 뺌 |
 | `warnPriority.topics.excludeExtensions` | `["ts", "tsx", "mts", "cts"]` | 토픽 모델링에서 뺄 파일 확장자(점 없이). 기본값은 PMD로 분석할 수 없는 TypeScript. 빈 목록이면 모두 포함 |
+| `warnPriority.prioritize.minFiles` | `3` | 토픽별 warning 우선순위에서, 한 토픽에서 이 수보다 적은 파일에만 나온 규칙은 그 토픽의 목록에서 뺌. `1`이면 모두 포함 |
 | `warnPriority.gitPath` | `""` | Git 실행 파일 경로. 비우면 VS Code Git 확장이 쓰는 Git 사용 |
 
 
@@ -507,6 +511,8 @@ npm test             # 단위 + 통합 테스트 (로컬 임시 저장소 사용
   ```bash
   npm run collect -- prioritize results/google_gson/google_gson_fix-bug_20261107-104155.json
   ```
+
+  옵션: `--min-files N`(한 토픽에서 N개 미만의 파일에만 나온 규칙은 그 토픽에서 뺌, 기본값 `3`; `1`이면 모두 포함).
 - 실제 PMD로 도는 테스트까지 실행하려면: `WARNPRIORITY_PMD_HOME=<PMD 폴더> npm test` (없으면 그 테스트만 건너뜀)
 - `.vsix` 패키지 만들기: `npm run package` (LICENSE 파일이 없으면 계속할지 묻습니다)
 - 릴리스 만들기: `package.json`의 `version`을 올리고 `CHANGELOG.md`에 `## <버전>` 항목을 추가한 뒤,
